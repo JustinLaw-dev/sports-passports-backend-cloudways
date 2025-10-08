@@ -1,7 +1,8 @@
+// src/woocommerce/woocommerce.controller.ts
 import { Controller, Get, Query } from '@nestjs/common';
 import { WooCommerceService } from './woocommerce.service';
 
-@Controller('products') // Your endpoint path
+@Controller('products')
 export class WooCommerceController {
   constructor(private readonly wcService: WooCommerceService) {}
 
@@ -9,7 +10,8 @@ export class WooCommerceController {
   async getProducts(
     @Query('page') page = '1',
     @Query('perPage') perPage = '10',
+    @Query('category') category?: string,
   ) {
-    return this.wcService.getProducts(Number(page), Number(perPage));
+    return this.wcService.getProducts(Number(page), Number(perPage), category);
   }
 }
