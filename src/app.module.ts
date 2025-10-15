@@ -2,7 +2,8 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { WooCommerceModule } from './woocommerce/woocommerce.module';
-import { PlayersModule } from './players/players.module'; // your players feature
+import { PlayersModule } from './players/players.module';
+import { CartModule } from './cart/cart.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { PlayersModule } from './players/players.module'; // your players featur
     }),
     WooCommerceModule,
     PlayersModule,
+    CartModule,
   ],
 })
 export class AppModule {}
