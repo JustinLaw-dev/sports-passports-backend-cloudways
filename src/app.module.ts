@@ -4,13 +4,14 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { WooCommerceModule } from './woocommerce/woocommerce.module';
 import { PlayersModule } from './players/players.module';
 import { CartModule } from './cart/cart.module';
+import { PaymentsModule } from './payments/payments.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     MongooseModule.forRootAsync({
       imports: [ConfigModule],
-      useFactory: async () => {
+      useFactory: () => {
         const mongoUri = process.env.MONGO_URI;
         // console.log('Mongo URI from env:', mongoUri); // <--- works here test
         if (!mongoUri) {
@@ -31,6 +32,7 @@ import { CartModule } from './cart/cart.module';
     WooCommerceModule,
     PlayersModule,
     CartModule,
+    PaymentsModule,
   ],
 })
 export class AppModule {}

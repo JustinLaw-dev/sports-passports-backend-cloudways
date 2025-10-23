@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import axios from 'axios';
 
 export interface CartItem {
@@ -42,41 +42,56 @@ export class CartService {
   ): Promise<{ items: CartResponseItem[]; subtotal: number }> {
     if (!items || items.length === 0) return { items: [], subtotal: 0 };
 
-    // Fetch products (only the fields you need)
-    const productRequests = items.map((item) =>
-      axios.get(`${this.baseUrl}/products/${item.productId}`, {
-        auth: { username: this.username, password: this.password },
-        params: {
-          fields: 'id,name,price', // 🚀 request only essential data
-        },
-      }),
-    );
+    try {
+      // Fetch products safely
+      const productRequests = items.map((item) =>
+        axios
+          .get(`${this.baseUrl}/products/${item.productId}`, {
+            auth: { username: this.username, password: this.password },
+          })
+          .then((res) => res.data)
+          .catch((err) => {
+            console.error(
+              `Failed to fetch product ${item.productId}:`,
+              err.response?.data || err.message,
+            );
+            return null; // skip missing or failed products
+          }),
+      );
 
-    const responses = await Promise.all(productRequests);
-    const products = responses.map((r) => r.data);
+      const products = await Promise.all(productRequests);
 
-    const cartItems: CartResponseItem[] = items.map((item) => {
-      const product = products.find((p) => p.id === item.productId);
-      if (!product)
-        throw new NotFoundException(`Product ${item.productId} not found`);
+      // Build cart items
+      const cartItems: CartResponseItem[] = items
+        .map((item) => {
+          const product = products.find((p) => p && p.id === item.productId);
+          if (!product) {
+            console.warn(`Skipping missing product ${item.productId}`);
+            return null; // skip if product not found
+          }
 
-      const price = parseFloat(product.price);
-      const total = price * item.quantity;
+          const price = parseFloat(product.price);
+          const total = price * item.quantity;
 
-      return {
-        productId: product.id,
-        name: product.name,
-        quantity: item.quantity,
-        unitPrice: price,
-        total,
-        image: product.images?.[0]?.src || undefined,
-        playerId: item.playerId,
-        playerName: item.playerName,
-      };
-    });
+          return {
+            productId: product.id,
+            name: product.name,
+            quantity: item.quantity,
+            unitPrice: price,
+            total,
+            image: product.images?.[0]?.src,
+            playerId: item.playerId,
+            playerName: item.playerName,
+          };
+        })
+        .filter(Boolean) as CartResponseItem[];
 
-    const subtotal = cartItems.reduce((sum, i) => sum + i.total, 0);
+      const subtotal = cartItems.reduce((sum, i) => sum + i.total, 0);
 
-    return { items: cartItems, subtotal };
+      return { items: cartItems, subtotal };
+    } catch (err) {
+      console.error('Failed to build cart from WooCommerce:', err.message);
+      return { items: [], subtotal: 0 }; // return empty cart instead of crashing
+    }
   }
 }
