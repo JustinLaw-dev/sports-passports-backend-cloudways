@@ -2,12 +2,9 @@ import {
   Controller,
   Post,
   Body,
-  Req,
-  Res,
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
-import type { Request, Response } from 'express'; // ✅ type-only import
 import { PaymentsService } from './payments.service';
 
 @Controller('payments')
@@ -15,54 +12,84 @@ export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
 
   /**
-   * Create a PaymentIntent for Stripe
+   * Create a PaymentIntent for Stripe after creating a WooCommerce order
    */
   @Post('create-intent')
   async createPaymentIntent(
-    @Body() body: { amount: number; currency: string },
+    @Body()
+    body: {
+      amount: number;
+      currency: string;
+      customer_name: string;
+      customer_email: string;
+      items: { product_id: number; quantity: number }[];
+    },
   ) {
-    if (!body.amount || !body.currency) {
-      throw new HttpException(
-        'Missing amount or currency',
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-
-    const clientSecret = await this.paymentsService.createPaymentIntent(
-      body.amount,
-      body.currency,
-    );
-
-    return { clientSecret };
-  }
-
-  /**
-   * Stripe Webhook Handler
-   */
-  @Post('webhook')
-  handleWebhook(@Req() req: Request, @Res() res: Response) {
     try {
-      const signatureHeader = req.headers['stripe-signature'];
+      // 🔍 Log the body so you can see what frontend sent
+      console.log('Received body:', body);
 
-      if (!signatureHeader) {
+      const { amount, currency, customer_name, customer_email, items } = body;
+
+      if (!amount || !currency || !customer_name || !customer_email) {
         throw new HttpException(
-          'Missing Stripe signature',
+          'Missing required fields',
           HttpStatus.BAD_REQUEST,
         );
       }
 
-      // Handle string | string[] safely
-      const signature: string = Array.isArray(signatureHeader)
-        ? signatureHeader[0]
-        : signatureHeader;
+      // 1️⃣ Create WooCommerce order first
+      const orderId = await this.paymentsService.createWooOrder(
+        customer_name,
+        customer_email,
+        items,
+      );
 
-      const result = this.paymentsService.handleWebhook(req.body, signature);
+      // 2️⃣ Create Stripe PaymentIntent with metadata
+      const clientSecret = await this.paymentsService.createStripePaymentIntent(
+        amount,
+        currency,
+        {
+          order_id: orderId.toString(),
+          customer_name,
+          customer_email,
+        },
+      );
 
-      // Respond 200 to Stripe
-      return res.status(200).json(result);
-    } catch (err) {
-      console.error('Webhook error:', err);
-      return res.status(400).json({ error: 'Webhook handling failed' });
+      return { clientSecret, orderId };
+    } catch (error: unknown) {
+      console.error('Error in createPaymentIntent:', error);
+
+      // 1️⃣ If it's a known HttpException, re-throw it
+      if (error instanceof HttpException) {
+        throw error;
+      }
+
+      // 2️⃣ If it's a normal Error object, safely access .message
+      if (error instanceof Error) {
+        throw new HttpException(error.message, HttpStatus.BAD_REQUEST);
+      }
+
+      // 3️⃣ Fallback for unknown error types
+      throw new HttpException(
+        'Failed to create payment intent',
+        HttpStatus.BAD_REQUEST,
+      );
     }
+  }
+
+  /**
+   * Create order notes and update to payment complete after paying for a WooCommerce order
+   */
+  @Post('complete-order')
+  async completeOrder(
+    @Body() body: { orderId: number; paymentIntentId: string; notes?: string },
+  ): Promise<{ id: number; status: string; [key: string]: any }> {
+    const { orderId, paymentIntentId, notes } = body;
+    return this.paymentsService.completeWooOrder(
+      orderId,
+      paymentIntentId,
+      notes,
+    );
   }
 }
