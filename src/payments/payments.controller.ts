@@ -6,10 +6,27 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
+import Stripe from 'stripe';
 
 @Controller('payments')
 export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
+
+  @Post('create-setup-intent')
+  async createSetupIntent(@Body() body: { customerId?: string }) {
+    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
+      apiVersion: '2025-10-29.clover',
+    });
+    const { customerId } = body;
+
+    const params: Stripe.SetupIntentCreateParams = {
+      payment_method_types: ['card'],
+    };
+    if (customerId) params.customer = customerId;
+
+    const si = await stripe.setupIntents.create(params);
+    return { clientSecret: si.client_secret, setupIntentId: si.id };
+  }
 
   /**
    * Create a PaymentIntent for Stripe after creating a WooCommerce order
