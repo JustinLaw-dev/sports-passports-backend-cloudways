@@ -1,179 +1,182 @@
-import { Injectable, HttpException, HttpStatus } from '@nestjs/common';
-import axios, { AxiosResponse } from 'axios';
-import Stripe from 'stripe';
-
-interface WooOrderItem {
-  product_id: number;
-  quantity: number;
-}
-
-interface WooOrderResponse {
-  id: number;
-  status: string;
-  [key: string]: any; // allow other optional WooCommerce fields
-}
+// src/woo/woo.service.ts
+import { Injectable } from '@nestjs/common';
+import axios from 'axios';
 
 @Injectable()
 export class PaymentsService {
-  private stripe: Stripe;
-  private wooBaseUrl: string;
-  private wooConsumerKey: string;
-  private wooConsumerSecret: string;
+  private readonly apiUrl = process.env.WC_API_URL;
+  private readonly auth = {
+    username: process.env.WC_CONSUMER_KEY!,
+    password: process.env.WC_CONSUMER_SECRET!,
+  };
 
-  constructor() {
-    this.stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
-      apiVersion: '2025-09-30.clover',
+  // -----------------------------
+  // Create WooCommerce order
+  // -----------------------------
+  async createNewOrder(
+    cart: any[],
+    customer: any,
+    metadata: Record<string, any> = {},
+  ) {
+    // Transform cart items for WooCommerce API
+    const line_items = cart.map((item) => ({
+      product_id: item.id,
+      quantity: item.quantity,
+    }));
+
+    // Map metadata for WooCommerce
+    const meta_data = Object.entries(metadata).map(([key, value]) => ({
+      key,
+      value,
+    }));
+
+    const orderData = {
+      status: 'pending',
+      set_paid: false,
+      customer_id: customer.wp_id,
+      billing: {
+        first_name: customer.firstName,
+        last_name: customer.lastName,
+        email: customer.email,
+        address_1: customer.address || '',
+        city: customer.city || '',
+        state: customer.state || '',
+        postcode: customer.zip || '',
+      },
+      line_items,
+      meta_data,
+    };
+
+    const { data } = await axios.post(`${this.apiUrl}/orders`, orderData, {
+      auth: this.auth,
     });
+    // Build pay link for WooCommerce-hosted checkout page
+    const pay_link = `${process.env.WC_STORE_URL}/checkout/order-pay/${data.id}/?pay_for_order=true&key=${data.order_key}`;
 
-    this.wooBaseUrl = process.env.WC_API_URL!;
-    this.wooConsumerKey = process.env.WC_CONSUMER_KEY!;
-    this.wooConsumerSecret = process.env.WC_CONSUMER_SECRET!;
+    // Return order ID, order key, and pay link
+    return {
+      order_id: data.id,
+      order_key: data.order_key,
+      pay_link,
+    };
   }
 
-  /**
-   * Create a WooCommerce order
-   */
-  async createWooOrder(
-    customer_name: string,
-    customer_email: string,
-    items: WooOrderItem[],
-  ): Promise<number> {
-    try {
-      const orderData = {
-        payment_method: 'stripe',
-        payment_method_title: 'Stripe',
-        set_paid: false,
-        billing: {
-          first_name: customer_name,
-          email: customer_email,
-        },
-        line_items: items.map((item) => ({
-          product_id: item.product_id,
-          quantity: item.quantity,
-        })),
-      };
+  // Fetch Woo order by ID
+  async getOrder(orderId: number) {
+    const { data } = await axios.get(`${this.apiUrl}/orders/${orderId}`, {
+      auth: this.auth,
+    });
+    return data;
+  }
 
-      const response: AxiosResponse<WooOrderResponse> = await axios.post(
-        `${this.wooBaseUrl}/orders`,
-        orderData,
-        {
-          auth: {
-            username: this.wooConsumerKey,
-            password: this.wooConsumerSecret,
-          },
-        },
-      );
+  // Update Woo order (e.g., mark paid, add metadata)
+  async updateOrder(orderId: number, updates: any) {
+    const { data } = await axios.put(
+      `${this.apiUrl}/orders/${orderId}`,
+      updates,
+      { auth: this.auth },
+    );
+    return data;
+  }
 
-      return response.data.id;
-    } catch (error: unknown) {
-      if (axios.isAxiosError(error)) {
-        console.error(
-          'WooCommerce order creation error:',
-          error.response?.data || error.message,
+  // -----------------------------
+  // Create subscription order
+  // -----------------------------
+  async createSubscriptionOrder(
+    customerId: number,
+    parentOrder: any,
+    lineItems: any[],
+    billing: any,
+    metadata: Record<string, any> = {},
+    parentId?: number,
+  ) {
+    // Get the first product_id (assuming one subscription product per order)
+    const productId = lineItems[0]?.product_id;
+    let billing_period = 'month';
+    let billing_interval = '1';
+
+    // retrieve product subscription details (period, interval)
+    if (productId) {
+      try {
+        const { data: product } = await axios.get(
+          `${this.apiUrl}/products/${productId}`,
+          { auth: this.auth },
         );
-      } else if (error instanceof Error) {
-        console.error('WooCommerce order creation error:', error.message);
-      } else {
-        console.error('WooCommerce order creation error:', error);
+
+        // Woo stores subscription meta on product
+        const periodMeta =
+          product.meta_data?.find((m: any) => m.key === '_subscription_period')
+            ?.value || 'month';
+        const intervalMeta =
+          product.meta_data?.find(
+            (m: any) => m.key === '_subscription_period_interval',
+          )?.value || '1';
+
+        billing_period = periodMeta;
+        billing_interval = intervalMeta;
+
+        console.log(
+          `Subscription product ${productId} billing: every ${billing_interval} ${billing_period}(s)`,
+        );
+      } catch (err: any) {
+        console.warn(
+          'Failed to fetch product meta for subscription:',
+          err.message,
+        );
       }
-
-      throw new HttpException(
-        'Failed to create WooCommerce order',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
     }
-  }
 
-  /**
-   * Create a Stripe PaymentIntent
-   */
-  async createStripePaymentIntent(
-    amount: number,
-    currency: string,
-    metadata: Record<string, string>,
-  ): Promise<string> {
-    try {
-      const paymentIntent = await this.stripe.paymentIntents.create({
-        amount,
-        currency,
-        metadata,
-      });
+    // Build subscription line items
+    const line_items = lineItems.map((item) => ({
+      product_id: item.product_id,
+      quantity: item.quantity,
+      subtotal: item.subtotal || item.total || undefined,
+      total: item.total || undefined,
+    }));
 
-      return paymentIntent.client_secret!;
-    } catch (error: unknown) {
-      if (error instanceof Error) {
-        console.error('Stripe PaymentIntent error:', error.message);
-      } else {
-        console.error('Stripe PaymentIntent error:', error);
-      }
+    const meta_data = Object.entries(metadata).map(([key, value]) => ({
+      key,
+      value,
+    }));
 
-      throw new HttpException(
-        'Failed to create Stripe PaymentIntent',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
-    }
-  }
+    const subscriptionData = {
+      parent_id: parentId || undefined,
+      customer_id: customerId || undefined, // optional if logged in
+      billing_period,
+      billing_interval,
+      billing,
+      line_items,
+      meta_data,
+      status: 'active', // subscription status set to active bc this is step following payment and initial order completion
+      payment_method: parentOrder.payment_method || 'stripe',
+      payment_method_title: parentOrder.payment_method_title || 'Stripe',
+    };
 
-  /**
-   * Set Order to "completed" and add notes regarding payment intent
-   */
-  async completeWooOrder(
-    orderId: number,
-    paymentIntentId: string,
-    notes?: string,
-  ): Promise<{ id: number; status: string; [key: string]: any }> {
-    if (!orderId || !paymentIntentId) {
-      throw new HttpException(
-        'Missing orderId or paymentIntentId',
-        HttpStatus.BAD_REQUEST,
+    console.log('Creating Woo Subscription:', subscriptionData);
+
+    // POST to Subscriptions API
+    const { data } = await axios.post(
+      `${this.apiUrl}/subscriptions`,
+      subscriptionData,
+      { auth: this.auth },
+    );
+
+    console.log('Woo Subscription created:', data);
+
+    // Build pay link for initial order
+    // const pay_link = `${process.env.WC_STORE_URL}/checkout/order-pay/${initialOrder.id}/?pay_for_order=true&key=${initialOrder.order_key}`;
+
+    // Use payment_url directly
+    if (!data.payment_url) {
+      throw new Error(
+        'Subscription created but no payment URL returned. Check product type and payment method.',
       );
     }
 
-    try {
-      // 1️⃣ Add a note to the order
-      await axios.post(
-        `${this.wooBaseUrl}/orders/${orderId}/notes`,
-        {
-          note:
-            notes ||
-            `Payment confirmed via Stripe (PaymentIntent ID: ${paymentIntentId})`,
-          customer_note: false,
-        },
-        {
-          auth: {
-            username: this.wooConsumerKey,
-            password: this.wooConsumerSecret,
-          },
-        },
-      );
-
-      // 2️⃣ Update the order status to "completed"
-      const updatedOrder: AxiosResponse<WooOrderResponse> = await axios.put(
-        `${this.wooBaseUrl}/orders/${orderId}`,
-        {
-          status: 'completed',
-        },
-        {
-          auth: {
-            username: this.wooConsumerKey,
-            password: this.wooConsumerSecret,
-          },
-        },
-      );
-
-      return updatedOrder.data;
-    } catch (error: unknown) {
-      console.error('Failed to complete WooCommerce order:', error);
-
-      let message = 'Failed to complete WooCommerce order';
-      if (axios.isAxiosError(error)) {
-        console.error('Axios Error');
-        // message = error.response?.data?.message || error.message;
-      } else if (error instanceof Error) {
-        message = error.message;
-      }
-
-      throw new HttpException(message, HttpStatus.INTERNAL_SERVER_ERROR);
-    }
+    return {
+      subscription_id: data.id,
+      pay_link: data.payment_url,
+      total: data.total,
+    };
   }
 }

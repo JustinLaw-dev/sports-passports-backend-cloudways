@@ -1,7 +1,9 @@
+// src/woo/woo.controller.ts
 import {
   Controller,
   Post,
   Body,
+  Headers as NestHeaders,
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
@@ -11,85 +13,97 @@ import { PaymentsService } from './payments.service';
 export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
 
-  /**
-   * Create a PaymentIntent for Stripe after creating a WooCommerce order
-   */
-  @Post('create-intent')
-  async createPaymentIntent(
+  @Post('create-new-order')
+  async createNewOrder(
     @Body()
     body: {
-      amount: number;
-      currency: string;
-      customer_name: string;
-      customer_email: string;
-      items: { product_id: number; quantity: number }[];
+      cart: any[];
+      customer: any;
+      metadata?: Record<string, any>;
     },
   ) {
     try {
-      // 🔍 Log the body so you can see what frontend sent
-      console.log('Received body:', body);
-
-      const { amount, currency, customer_name, customer_email, items } = body;
-
-      if (!amount || !currency || !customer_name || !customer_email) {
-        throw new HttpException(
-          'Missing required fields',
-          HttpStatus.BAD_REQUEST,
-        );
-      }
-
-      // 1️⃣ Create WooCommerce order first
-      const orderId = await this.paymentsService.createWooOrder(
-        customer_name,
-        customer_email,
-        items,
+      const order = await this.paymentsService.createNewOrder(
+        body.cart,
+        body.customer,
+        body.metadata,
       );
-
-      // 2️⃣ Create Stripe PaymentIntent with metadata
-      const clientSecret = await this.paymentsService.createStripePaymentIntent(
-        amount,
-        currency,
-        {
-          order_id: orderId.toString(),
-          customer_name,
-          customer_email,
-        },
+      return {
+        order_id: order.order_id,
+        order_key: order.order_key,
+        pay_link: order.pay_link,
+      };
+    } catch (err: any) {
+      console.error(
+        'Woo order creation failed:',
+        err.response?.data || err.message,
       );
-
-      return { clientSecret, orderId };
-    } catch (error: unknown) {
-      console.error('Error in createPaymentIntent:', error);
-
-      // 1️⃣ If it's a known HttpException, re-throw it
-      if (error instanceof HttpException) {
-        throw error;
-      }
-
-      // 2️⃣ If it's a normal Error object, safely access .message
-      if (error instanceof Error) {
-        throw new HttpException(error.message, HttpStatus.BAD_REQUEST);
-      }
-
-      // 3️⃣ Fallback for unknown error types
       throw new HttpException(
-        'Failed to create payment intent',
+        'Failed to create draft order',
         HttpStatus.BAD_REQUEST,
       );
     }
   }
 
-  /**
-   * Create order notes and update to payment complete after paying for a WooCommerce order
-   */
-  @Post('complete-order')
-  async completeOrder(
-    @Body() body: { orderId: number; paymentIntentId: string; notes?: string },
-  ): Promise<{ id: number; status: string; [key: string]: any }> {
-    const { orderId, paymentIntentId, notes } = body;
-    return this.paymentsService.completeWooOrder(
-      orderId,
-      paymentIntentId,
-      notes,
-    );
+  @Post('webhook')
+  async handleWebhook(
+    @Body() body: any,
+    @NestHeaders('x-wc-webhook-signature') signature: string,
+  ) {
+    // Optional: verify webhook signature
+    // if (!verifySignature(body, signature)) throw new HttpException('Invalid signature', 400);
+
+    const orderId = body.id;
+    const status = body.status;
+
+    console.log('Webhook received for order', orderId, 'status', status);
+    // console.log(`Order #${orderId} body: ${body}`);
+
+    if (status === 'processing' || status === 'completed') {
+      // ✅ Payment completed
+      console.log(`${orderId} completed: ${JSON.stringify(body, null, 2)}`);
+
+      // Extract product_type from meta_data
+      const productType =
+        body.meta_data?.find((m: any) => m.key === 'product_type')?.value ??
+        null;
+
+      if (productType != null && productType === 'subscription') {
+        console.log(
+          'Subscription order detected — creating child subscription',
+        );
+        console.log('before subscription line items', body.line_items);
+        try {
+          const sub = await this.paymentsService.createSubscriptionOrder(
+            body.customer_id,
+            body,
+            body.line_items,
+            body.billing,
+            body.metadata || {},
+            orderId, // Pass parent Woo order ID to link
+          );
+
+          // unify response field to pay_link for frontend
+          return {
+            received: true,
+            parent_id: orderId,
+            pay_link: sub.pay_link,
+            subscription_id: sub.subscription_id,
+            total: sub.total,
+          };
+        } catch (err: any) {
+          console.error(
+            'Subscription creation failed:',
+            err.response?.data || err.message,
+          );
+          throw new HttpException(
+            'Failed to create subscription',
+            HttpStatus.BAD_REQUEST,
+          );
+        }
+      }
+    }
+
+    return { received: true };
   }
 }
